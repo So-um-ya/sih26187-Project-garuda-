@@ -185,3 +185,72 @@ class EdgeTelemetryCollector:
 # Singleton instances
 store_and_forward_queue = StoreAndForwardQueue()
 edge_telemetry_collector = EdgeTelemetryCollector(store_and_forward_queue)
+
+
+class OfflineMongoSpooler:
+    """SQLite-backed offline spooler for events/alerts when MongoDB is unreachable."""
+
+    def __init__(self, db_path: str = "./data/offline_spool.db"):
+        import sqlite3
+        import threading
+        self.db_path = db_path
+        self._lock = threading.Lock()
+        os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS spooled_docs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    collection_name TEXT NOT NULL,
+                    doc_json TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                )
+                """
+            )
+
+    def enqueue(self, collection_name: str, doc: dict):
+        import json
+        import sqlite3
+        clean_doc = {k: v for k, v in doc.items() if k != "_id"}
+        payload = json.dumps(clean_doc, default=str)
+        with self._lock, sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                "INSERT INTO spooled_docs (collection_name, doc_json, created_at) VALUES (?, ?, ?)",
+                (collection_name, payload, time.time()),
+            )
+
+    def pending_count(self) -> int:
+        import sqlite3
+        with self._lock, sqlite3.connect(self.db_path) as conn:
+            row = conn.execute("SELECT COUNT(*) FROM spooled_docs").fetchone()
+            return int(row[0]) if row else 0
+
+    async def flush_to_mongo(self, collections_map: dict, limit: int = 50) -> int:
+        import json
+        import sqlite3
+        with self._lock, sqlite3.connect(self.db_path) as conn:
+            rows = conn.execute(
+                "SELECT id, collection_name, doc_json FROM spooled_docs ORDER BY id ASC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        if not rows:
+            return 0
+
+        flushed_ids: list[int] = []
+        for row_id, col_name, doc_json in rows:
+            col = collections_map.get(col_name)
+            if col is None:
+                continue
+            try:
+                await col.insert_one(json.loads(doc_json))
+                flushed_ids.append(row_id)
+            except Exception:
+                break
+
+        if flushed_ids:
+            with self._lock, sqlite3.connect(self.db_path) as conn:
+                conn.executemany("DELETE FROM spooled_docs WHERE id = ?", [(rid,) for rid in flushed_ids])
+        return len(flushed_ids)
+
+
+offline_mongo_spooler = OfflineMongoSpooler()

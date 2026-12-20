@@ -68,6 +68,7 @@ class FaceVerifier:
         self._enrolled_matrix: Optional[np.ndarray] = None  # (N, 512) for vectorized search
         self._device = "cpu"
         self._resnet = None
+        self._sface_recognizer = None
         self._yunet_detector = None
         self._haar_cascade = None
         self._backend_available = False
@@ -76,7 +77,11 @@ class FaceVerifier:
 
     def _init_models(self, model_dir: Optional[str] = None):
         """Initialize neural embedding model and face detector."""
-        # 1. Initialize PyTorch InceptionResnetV1 (FaceNet)
+        base_dir = model_dir or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "models")
+        sface_path = os.path.join(base_dir, "face_recognition_sface_2021dec.onnx")
+        yunet_path = os.path.join(base_dir, "face_detection_yunet_2023mar.onnx")
+
+        # 1. Initialize PyTorch InceptionResnetV1 (FaceNet, 512-D embeddings)
         try:
             import torch
             from facenet_pytorch import InceptionResnetV1
@@ -86,12 +91,20 @@ class FaceVerifier:
             self._backend_available = True
             logger.info("FaceVerifier: InceptionResnetV1 (vggface2) loaded successfully on %s", self._device)
         except Exception as e:
-            logger.warning("FaceVerifier: Could not initialize InceptionResnetV1: %s. Using histogram fallback.", e)
-            self._backend_available = False
+            logger.debug("FaceVerifier: InceptionResnetV1 unavailable (%s), trying SFace ONNX.", e)
 
-        # 2. Initialize YuNet Face Detector
-        base_dir = model_dir or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "models")
-        yunet_path = os.path.join(base_dir, "face_detection_yunet_2023mar.onnx")
+        # 2. Fallback to OpenCV SFace ONNX if InceptionResnetV1 is unavailable
+        if not self._backend_available and os.path.exists(sface_path) and hasattr(cv2, "FaceRecognizerSF"):
+            try:
+                self._sface_recognizer = cv2.FaceRecognizerSF.create(sface_path, "")
+                self._backend_available = True
+                logger.info("FaceVerifier: OpenCV SFace ONNX initialized from %s", sface_path)
+            except Exception as e:
+                logger.warning("FaceVerifier: SFace ONNX init failed: %s. Using histogram fallback.", e)
+        elif not self._backend_available:
+            logger.warning("FaceVerifier: Could not initialize neural face backend. Using histogram fallback.")
+
+        # 3. Initialize YuNet Face Detector
 
         if os.path.exists(yunet_path) and hasattr(cv2, "FaceDetectorYN"):
             try:
@@ -190,6 +203,17 @@ class FaceVerifier:
         face_crop = self.detect_face(face_image)
         if face_crop is None:
             face_crop = cv2.resize(face_image, self.INPUT_SIZE)
+
+        if self._sface_recognizer is not None:
+            try:
+                aligned = cv2.resize(face_crop, (112, 112))
+                raw_emb = self._sface_recognizer.feature(aligned).flatten().astype(np.float32)
+                norm = np.linalg.norm(raw_emb)
+                if norm > 1e-6:
+                    return (raw_emb / norm).astype(np.float32)
+                return raw_emb
+            except Exception as e:
+                logger.error("Error running SFace ONNX embedding: %s", e)
 
         if self._resnet is not None:
             try:

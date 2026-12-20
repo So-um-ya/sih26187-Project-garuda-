@@ -47,6 +47,11 @@ class Settings:
 
     EVENT_RETENTION_DAYS: int = int(os.getenv("EVENT_RETENTION_DAYS", "30"))
 
+    # SOP Patrol Dispatch Webhooks (optional)
+    DISPATCH_WEBHOOK_URL: str = os.getenv("DISPATCH_WEBHOOK_URL", "")
+    TELEGRAM_BOT_TOKEN: str = os.getenv("TELEGRAM_BOT_TOKEN", "")
+    TELEGRAM_CHAT_ID: str = os.getenv("TELEGRAM_CHAT_ID", "")
+
 
 settings = Settings()
 

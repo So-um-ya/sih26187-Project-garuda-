@@ -90,6 +90,92 @@ async def update_alert(alert_id: str, update: AlertUpdate,
     return AlertOut(**_clean_mongo_doc(alert))
 
 
+@router.post("/alerts/{alert_id}/dispatch")
+async def dispatch_alert(
+    alert_id: str,
+    notes: str = "",
+    user=Depends(require_role(UserRole.ADMIN, UserRole.OPERATOR)),
+):
+    """Dispatches an alert to configured Telegram / Webhook SOP channels and records dispatch state."""
+    import time
+    import requests
+    from app.config import settings
+
+    alert = await alerts_col.find_one({"alert_id": alert_id})
+    if not alert:
+        raise HTTPException(status_code=404, detail="Alert not found")
+
+    cleaned = _clean_mongo_doc(alert)
+    payload = {
+        "alert_id": alert_id,
+        "camera_id": cleaned.get("camera_id"),
+        "severity": cleaned.get("severity"),
+        "event_type": cleaned.get("event_type"),
+        "message": cleaned.get("message") or cleaned.get("description"),
+        "dispatched_by": user["username"],
+        "notes": notes,
+        "timestamp": time.time(),
+    }
+
+    channels_sent: list[str] = []
+    errors: list[str] = []
+
+    if settings.DISPATCH_WEBHOOK_URL:
+        try:
+            resp = requests.post(settings.DISPATCH_WEBHOOK_URL, json=payload, timeout=5)
+            if resp.ok:
+                channels_sent.append("webhook")
+            else:
+                errors.append(f"webhook:{resp.status_code}")
+        except Exception as exc:
+            errors.append(f"webhook:{exc}")
+
+    if settings.TELEGRAM_BOT_TOKEN and settings.TELEGRAM_CHAT_ID:
+        try:
+            text = (
+                f"[GARUDA SOP DISPATCH]\n"
+                f"Severity: {payload['severity']}\n"
+                f"Camera: {payload['camera_id']}\n"
+                f"Event: {payload['event_type']}\n"
+                f"Details: {payload['message']}\n"
+                f"Officer: {payload['dispatched_by']}"
+                + (f"\nNotes: {notes}" if notes else "")
+            )
+            tg_url = f"https://api.telegram.org/bot{settings.TELEGRAM_BOT_TOKEN}/sendMessage"
+            resp = requests.post(
+                tg_url,
+                json={"chat_id": settings.TELEGRAM_CHAT_ID, "text": text},
+                timeout=5,
+            )
+            if resp.ok:
+                channels_sent.append("telegram")
+            else:
+                errors.append(f"telegram:{resp.status_code}")
+        except Exception as exc:
+            errors.append(f"telegram:{exc}")
+
+    await alerts_col.update_one(
+        {"alert_id": alert_id},
+        {
+            "$set": {
+                "dispatched_at": payload["timestamp"],
+                "dispatched_by": user["username"],
+                "dispatch_channels": channels_sent,
+                "status": AlertStatus.ACKNOWLEDGED.value,
+                "acknowledged_by": user["username"],
+            }
+        },
+    )
+
+    return {
+        "status": "dispatched",
+        "alert_id": alert_id,
+        "channels_sent": channels_sent,
+        "configured_channels": bool(settings.DISPATCH_WEBHOOK_URL or (settings.TELEGRAM_BOT_TOKEN and settings.TELEGRAM_CHAT_ID)),
+        "errors": errors,
+    }
+
+
 @router.get("/events", response_model=list[EventOut])
 async def list_events(camera_id: str = None, event_type: str = None,
                        severity: str = None, search: str = None,

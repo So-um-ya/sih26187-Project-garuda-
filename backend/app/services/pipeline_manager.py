@@ -395,7 +395,7 @@ class PipelineManager:
                 snapshot_path = self._save_snapshot(f"{prefix}_{event.event_id}", snapshot_frame)
                 snapshot_data = self._frame_to_base64(snapshot_frame)
 
-            await events_col.insert_one({
+            event_doc = {
                 "event_id": event.event_id, "event_type": event.event_type.value,
                 "track_id": event.track_id, "camera_id": event.camera_id,
                 "zone_id": event.zone_id, "timestamp": event.timestamp,
@@ -409,7 +409,16 @@ class PipelineManager:
                 "snapshot_path": snapshot_path,
                 "snapshot_url": snapshot_path,
                 "snapshot_data": snapshot_data,
-            })
+            }
+            try:
+                await events_col.insert_one(dict(event_doc))
+                from app.services.store_and_forward import offline_mongo_spooler
+                if offline_mongo_spooler.pending_count() > 0:
+                    await offline_mongo_spooler.flush_to_mongo({"events": events_col, "alerts": alerts_col})
+            except Exception as db_err:
+                logger.warning(f"MongoDB event insert failed, spooling offline to SQLite: {db_err}")
+                from app.services.store_and_forward import offline_mongo_spooler
+                offline_mongo_spooler.enqueue("events", event_doc)
 
             # Handle attendance logging for entry events
             if event.metadata.get("is_entry_log"):
@@ -524,8 +533,13 @@ class PipelineManager:
         try:
             await alerts_col.insert_one(doc)
             doc.pop("_id", None)
+            from app.services.store_and_forward import offline_mongo_spooler
+            if offline_mongo_spooler.pending_count() > 0:
+                await offline_mongo_spooler.flush_to_mongo({"events": events_col, "alerts": alerts_col})
         except Exception as e:
-            logger.error(f"Failed to persist alert (DB may be down): {e}")
+            logger.error(f"Failed to persist alert to MongoDB, spooling offline to SQLite: {e}")
+            from app.services.store_and_forward import offline_mongo_spooler
+            offline_mongo_spooler.enqueue("alerts", doc)
 
         # Cryptographic Blockchain Anchoring (Chain of Custody)
         try:
