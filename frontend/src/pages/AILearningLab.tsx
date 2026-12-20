@@ -34,6 +34,7 @@ import {
   Check,
 } from 'lucide-react'
 import {
+  cameraApi,
   learningApi,
   LearningStats,
   HarvestedSample,
@@ -79,7 +80,8 @@ export default function AILearningLab() {
   const [tamperStatus, setTamperStatus] = useState<boolean | null>(null)
 
   // Explainability Tool States
-  const [explainCamId, setExplainCamId] = useState<string>('CAM-01')
+  const [liveCameras, setLiveCameras] = useState<Array<{ camera_id: string; name: string; location?: string }>>([])
+  const [explainCamId, setExplainCamId] = useState<string>('')
   const [explainClass, setExplainClass] = useState<string>('backpack')
   const [explainConfidence, setExplainConfidence] = useState<number>(0.68)
   const [attributionResult, setAttributionResult] = useState<DecisionAttribution | null>(null)
@@ -204,12 +206,18 @@ export default function AILearningLab() {
   async function loadData() {
     try {
       setLoading(true)
-      const [statsRes, samplesRes] = await Promise.all([
+      const [statsRes, samplesRes, camsRes] = await Promise.all([
         learningApi.getStats(),
         learningApi.getSamples({ limit: 40 }),
+        cameraApi.list().catch(() => ({ data: [] })),
       ])
       setStats(statsRes.data)
       setSamples(samplesRes.data)
+      const camList = Array.isArray(camsRes.data) ? camsRes.data : []
+      setLiveCameras(camList)
+      if (camList.length > 0 && !explainCamId) {
+        setExplainCamId(camList[0].camera_id)
+      }
       loadReviewQueue()
     } catch (err) {
       console.error('Failed to load learning lab data:', err)
@@ -1317,11 +1325,15 @@ export default function AILearningLab() {
                     onChange={(e) => setExplainCamId(e.target.value)}
                     className="w-full bg-ops-bg border border-ops-border rounded p-1.5 text-ops-text text-xs"
                   >
-                    <option value="CAM-01">CAM-01 (Main Gate - Daylight / Traffic)</option>
-                    <option value="CAM-02">CAM-02 (Perimeter East - Foliage / Glare)</option>
-                    <option value="CAM-03">CAM-03 (Parking Lot - Vehicles / Low-Light)</option>
-                    <option value="CAM-04">CAM-04 (Quad Plaza - Dense Pedestrian)</option>
-                    <option value="CAM-05">CAM-05 (Server Room - Restricted Indoor)</option>
+                    {liveCameras.length === 0 ? (
+                      <option value="">No live cameras configured</option>
+                    ) : (
+                      liveCameras.map((cam) => (
+                        <option key={cam.camera_id} value={cam.camera_id}>
+                          {cam.name} ({cam.camera_id})
+                        </option>
+                      ))
+                    )}
                   </select>
                 </div>
 

@@ -73,9 +73,10 @@ export default function CyberSecurityHub() {
   async function handleSimulateAttack(attackType: string) {
     setSimulating(true)
     try {
+      const targetCamId = posture?.camera_audits?.[0]?.camera_id || ''
       const res = await cybersecurityApi.simulateAttack({
         attack_type: attackType,
-        camera_id: 'CAM-01',
+        camera_id: targetCamId,
       })
       setActionNotice(`🚨 INTRUSION ALERT DISPATCHED: ${res.data.mitre_name}. CyberSentry activated automatic zero-trust quarantine.`)
       await fetchCyberData()

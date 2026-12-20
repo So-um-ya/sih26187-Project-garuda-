@@ -16,6 +16,7 @@ from __future__ import annotations
 import concurrent.futures
 import logging
 import math
+import os
 import threading
 import time
 import uuid
@@ -156,6 +157,17 @@ class CameraPipeline:
         self._motion_trigger_active: bool = True
         self._idle_motion_frames: int = 0
         self._last_night_enhanced: bool = False
+
+        # Dual-FPS decoupling: capture/render at full camera FPS, run heavy AI inference at DEFAULT_INFERENCE_FPS
+        try:
+            inf_fps = max(1, int(os.getenv("DEFAULT_INFERENCE_FPS", "8")))
+        except ValueError:
+            inf_fps = 8
+        self._inference_interval: float = 1.0 / float(inf_fps)
+        self._last_inference_time: float = 0.0
+        self._last_tracked_objects: list[TrackedObject] = []
+        self._prev_track_centroids: dict[int, tuple[float, float, float]] = {}  # track_id -> (cx, cy, ts)
+        self._track_velocities: dict[int, tuple[float, float]] = {}             # track_id -> (vx, vy) px/s
         self._active_torch_detections: list[LightSourceDetection] = []
         self._torch_alert_cooldown: float = 0.0       # prevents torch alert spam
 
@@ -274,6 +286,50 @@ class CameraPipeline:
         cv2.putText(annotated, f"LIVE {now_str}", (w - 105, 28), font, 0.42, (100, 255, 120), 1, cv2.LINE_AA)
         return annotated
 
+    def _interpolate_tracked_objects(self, dt: float) -> list[TrackedObject]:
+        """Linearly extrapolates cached bounding boxes between AI inference ticks."""
+        clamped_dt = min(max(dt, 0.0), 0.35)
+        interpolated: list[TrackedObject] = []
+        for obj in self._last_tracked_objects:
+            vx, vy = self._track_velocities.get(obj.track_id, (0.0, 0.0))
+            dx = vx * clamped_dt
+            dy = vy * clamped_dt
+            x1, y1, x2, y2 = obj.bbox
+            cx, cy = obj.centroid
+            fx, fy = obj.foot_point
+            interpolated.append(
+                TrackedObject(
+                    track_id=obj.track_id,
+                    label=obj.label,
+                    confidence=obj.confidence,
+                    bbox=(x1 + dx, y1 + dy, x2 + dx, y2 + dy),
+                    centroid=(cx + dx, cy + dy),
+                    foot_point=(fx + dx, fy + dy),
+                )
+            )
+        return interpolated
+
+    def _update_track_kinematics(self, tracked_objects: list[TrackedObject], now: float):
+        """Updates per-track velocity estimates and caches detections for between-tick rendering."""
+        active_ids: set[int] = set()
+        for obj in tracked_objects:
+            active_ids.add(obj.track_id)
+            cx, cy = obj.centroid
+            prev = self._prev_track_centroids.get(obj.track_id)
+            if prev is not None:
+                px, py, pts = prev
+                dt = now - pts
+                if dt > 0.01:
+                    self._track_velocities[obj.track_id] = ((cx - px) / dt, (cy - py) / dt)
+            self._prev_track_centroids[obj.track_id] = (cx, cy, now)
+
+        for tid in list(self._prev_track_centroids.keys()):
+            if tid not in active_ids:
+                self._prev_track_centroids.pop(tid, None)
+                self._track_velocities.pop(tid, None)
+        self._last_tracked_objects = tracked_objects
+        self._last_inference_time = now
+
     # ---- main loop ----------------------------------------------------
 
     def _run_loop(self):
@@ -324,6 +380,15 @@ class CameraPipeline:
                 self.on_frame(self.config.camera_id, annotated)
             return
 
+        # Dual-FPS fast path: render interpolated boxes at full capture FPS between AI inference ticks
+        now_ts = time.time()
+        if self._frame_counter > 1 and (now_ts - self._last_inference_time) < self._inference_interval:
+            interpolated = self._interpolate_tracked_objects(now_ts - self._last_inference_time)
+            annotated = self._draw_annotations(frame, interpolated)
+            if self.on_frame:
+                self.on_frame(self.config.camera_id, annotated)
+            return
+
         current_hour = datetime.now().hour
 
         # Tier 0A: Thermal Spectrum Classification (Explicit thermal/FLIR hardware only)
@@ -345,11 +410,12 @@ class CameraPipeline:
             self._last_night_enhanced = is_night_enh
             self._thermal_signatures = []
 
-        # Continuous high-accuracy ByteTrack inference (never skip frames to maintain Kalman filter continuity)
+        # Continuous high-accuracy ByteTrack inference on inference ticks
         yolo_results = self.detector.track(proc_frame)
         self._cached_yolo_results = yolo_results
 
         tracked_objects = self.tracker.extract(yolo_results)
+        self._update_track_kinematics(tracked_objects, now_ts)
 
         # Tier 1.5: Online Adaptive Negative Exemplar & Spatial Bayesian Suppression
         if self.adaptive_filter is not None and tracked_objects:

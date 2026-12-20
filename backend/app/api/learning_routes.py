@@ -1099,7 +1099,7 @@ async def list_regression_benchmark_reports(user=Depends(get_current_user)):
 
 class AugmentPreviewIn(BaseModel):
     sample_id: Optional[str] = None
-    camera_id: Optional[str] = "CAM-01"
+    camera_id: Optional[str] = None
     transform_type: Optional[str] = "RAIN_STREAKS"  # RAIN_STREAKS, FOG_HAZE, LOW_LIGHT_NOISE, MOTION_BLUR, GLARE_BLOOM, GEOMETRIC_JITTER
     image_base64: Optional[str] = None
 
@@ -1205,7 +1205,7 @@ async def trigger_synthetic_batch_expansion(
 
     for s in samples[:15]:
         sample_dict = s.to_dict() if hasattr(s, "to_dict") else dict(s)
-        cid = sample_dict.get("camera_id", payload.camera_id or "CAM-01")
+        cid = sample_dict.get("camera_id", payload.camera_id or "default")
 
         # Load or synthesize image
         crop_img = None

@@ -20,7 +20,7 @@ router = APIRouter(prefix="/api/cybersecurity", tags=["cybersecurity"])
 
 class SimulateAttackRequest(BaseModel):
     attack_type: str = "replay_loop"  # "replay_loop" | "rtsp_mitm" | "brute_force" | "stream_flood"
-    camera_id: str = "CAM-01"
+    camera_id: Optional[str] = None
 
 
 @router.get("/posture")
@@ -54,9 +54,14 @@ async def simulate_cyber_attack(
     Simulates a Video Stream Replay Loop Attack, RTSP MITM Hijack, or Port Brute-Force.
     Demonstrates CyberSentry's real-time detection and automated zero-trust mitigation.
     """
+    target_camera_id = payload.camera_id
+    if not target_camera_id:
+        first_cam = await cameras_col.find_one({}, {"camera_id": 1})
+        target_camera_id = first_cam["camera_id"] if first_cam else "default"
+
     threat = cybersecurity_service.simulate_attack(
         attack_type=payload.attack_type,
-        camera_id=payload.camera_id
+        camera_id=target_camera_id
     )
     return threat
 
