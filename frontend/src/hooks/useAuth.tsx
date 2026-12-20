@@ -6,6 +6,7 @@ interface AuthState {
   role: string | null
   username: string | null
   login: (username: string, password: string, rememberMe?: boolean) => Promise<void>
+  signup: (organizationName: string, username: string, password: string, plan?: string) => Promise<void>
   logout: () => void
 }
 
@@ -50,6 +51,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUsername(user)
   }
 
+  async function signup(organizationName: string, user: string, password: string, plan: string = 'STARTER') {
+    const res = await authApi.signup(organizationName, user, password, plan)
+    const access_token = res.data.access_token
+    const userRole = res.data.role
+    sessionStorage.setItem('garude_token', access_token)
+    sessionStorage.setItem('garude_role', userRole)
+    sessionStorage.setItem('garude_username', user)
+    setToken(access_token)
+    setRole(userRole)
+    setUsername(user)
+  }
+
   function logout() {
     sessionStorage.removeItem('garude_token')
     sessionStorage.removeItem('garude_role')
@@ -63,7 +76,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <AuthContext.Provider value={{ token, role, username, login, logout }}>
+    <AuthContext.Provider value={{ token, role, username, login, signup, logout }}>
       {children}
     </AuthContext.Provider>
   )

@@ -13,6 +13,7 @@ db = client[settings.MONGO_DB_NAME]
 
 # collections
 users_col = db["users"]
+organizations_col = db["organizations"]
 cameras_col = db["cameras"]
 zones_col = db["zones"]
 identities_col = db["authorized_identities"]
@@ -36,6 +37,7 @@ async def ensure_indexes():
     """Called on startup. Safe to call repeatedly (idempotent)."""
     try:
         await users_col.create_index("username", unique=True)
+        await organizations_col.create_index("org_id", unique=True)
         await cameras_col.create_index("camera_id", unique=True)
         await zones_col.create_index("camera_id")
         await identities_col.create_index("demo_id", unique=True)

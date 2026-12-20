@@ -19,7 +19,7 @@ from app.models.schemas import UserRole
 from app.services.pipeline_manager import pipeline_manager
 from app.websocket.manager import manager as ws_manager
 
-from app.api import auth_routes, camera_routes, zone_routes, identity_routes, alert_routes, vehicle_routes, authorization_routes, attendance_routes, learning_routes, blockchain_routes, cybersecurity_routes, breach_routes
+from app.api import auth_routes, camera_routes, zone_routes, identity_routes, alert_routes, vehicle_routes, authorization_routes, attendance_routes, learning_routes, blockchain_routes, cybersecurity_routes, breach_routes, saas_routes
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(name)s] %(levelname)s: %(message)s")
 logger = logging.getLogger("garude.main")
@@ -62,6 +62,7 @@ app.include_router(learning_routes.router)
 app.include_router(blockchain_routes.router)
 app.include_router(cybersecurity_routes.router)
 app.include_router(breach_routes.router)
+app.include_router(saas_routes.router)
 
 
 @app.on_event("startup")

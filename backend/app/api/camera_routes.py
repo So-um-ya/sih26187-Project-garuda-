@@ -6,6 +6,7 @@ from fastapi.responses import StreamingResponse
 
 from app.database import cameras_col
 from app.auth import get_current_user, require_role, verify_token_string
+from app.api.saas_routes import get_or_create_org, org_camera_query, PLAN_CATALOG
 from app.models.schemas import CameraCreate, CameraOut, UserRole
 from app.services.pipeline_manager import pipeline_manager
 
@@ -33,7 +34,8 @@ def mask_source_uri(uri: str) -> str:
 
 @router.get("", response_model=list[CameraOut])
 async def list_cameras(user=Depends(get_current_user)):
-    cameras = await cameras_col.find().to_list(length=100)
+    org_id = user.get("org_id", "org_default")
+    cameras = await cameras_col.find(org_camera_query(org_id)).to_list(length=100)
     out = []
     for c in cameras:
         live_status = pipeline_manager.get_camera_status(c["camera_id"])
@@ -52,10 +54,21 @@ async def list_cameras(user=Depends(get_current_user)):
 
 
 @router.post("", response_model=CameraOut)
-async def add_camera(camera: CameraCreate, _admin=Depends(require_role(UserRole.ADMIN, UserRole.OPERATOR))):
+async def add_camera(camera: CameraCreate, admin=Depends(require_role(UserRole.ADMIN, UserRole.OPERATOR))):
+    org_id = admin.get("org_id", "org_default")
+    org = await get_or_create_org(org_id)
+    plan_info = PLAN_CATALOG.get(org.get("plan", "STARTER").upper(), PLAN_CATALOG["STARTER"])
+    current_count = await cameras_col.count_documents(org_camera_query(org_id))
+    if current_count >= plan_info["max_cameras"]:
+        raise HTTPException(
+            status_code=402,
+            detail=f"Plan quota reached: {org.get('plan', 'STARTER')} allows up to {plan_info['max_cameras']} cameras. Upgrade your plan in Settings.",
+        )
+
     camera_id = f"cam_{uuid.uuid4().hex[:8]}"
     doc = {
         "camera_id": camera_id,
+        "org_id": org_id,
         "name": camera.name,
         "location": camera.location,
         "source_type": camera.source_type.value,
@@ -118,11 +131,14 @@ async def rotate_camera(camera_id: str, payload: Optional[dict] = None, _user=De
 
 
 @router.delete("/{camera_id}")
-async def remove_camera(camera_id: str, _admin=Depends(require_role(UserRole.ADMIN))):
-    pipeline_manager.stop_camera(camera_id)
-    result = await cameras_col.delete_one({"camera_id": camera_id})
-    if result.deleted_count == 0:
+async def remove_camera(camera_id: str, admin=Depends(require_role(UserRole.ADMIN))):
+    org_id = admin.get("org_id", "org_default")
+    query = {"$and": [{"camera_id": camera_id}, org_camera_query(org_id)]}
+    existing = await cameras_col.find_one(query)
+    if not existing:
         raise HTTPException(status_code=404, detail="Camera not found")
+    pipeline_manager.stop_camera(camera_id)
+    await cameras_col.delete_one({"camera_id": camera_id})
     return {"deleted": camera_id}
 
 

@@ -107,6 +107,13 @@ export interface Identity {
 export const authApi = {
   login: (username: string, password: string) =>
     api.post('/api/auth/login', { username, password }),
+  signup: (organization_name: string, username: string, password: string, plan: string = 'STARTER') =>
+    api.post('/api/auth/signup', { organization_name, username, password, plan }),
+}
+
+export const saasApi = {
+  getWorkspace: () => api.get('/api/saas/workspace'),
+  updatePlan: (plan: 'STARTER' | 'PRO' | 'ENTERPRISE') => api.patch('/api/saas/plan', { plan }),
 }
 
 export const cameraApi = {

@@ -25,9 +25,9 @@ def verify_password(plain: str, hashed: str) -> bool:
     return bcrypt.checkpw(plain.encode(), hashed.encode())
 
 
-def create_access_token(username: str, role: str) -> str:
+def create_access_token(username: str, role: str, org_id: str = "org_default") -> str:
     expire = datetime.utcnow() + timedelta(minutes=settings.JWT_EXPIRE_MINUTES)
-    payload = {"sub": username, "role": role, "exp": expire}
+    payload = {"sub": username, "role": role, "org_id": org_id, "exp": expire}
     return jwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
 
 
@@ -42,7 +42,11 @@ def decode_token(token: str) -> dict:
 
 async def get_current_user(token: str = Depends(oauth2_scheme)) -> dict:
     payload = decode_token(token)
-    return {"username": payload["sub"], "role": payload["role"]}
+    return {
+        "username": payload["sub"],
+        "role": payload["role"],
+        "org_id": payload.get("org_id", "org_default"),
+    }
 
 
 def require_role(*allowed_roles: UserRole):

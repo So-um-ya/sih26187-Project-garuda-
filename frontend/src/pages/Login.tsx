@@ -27,6 +27,9 @@ import {
 } from 'lucide-react'
 
 export default function Login() {
+  const [mode, setMode] = useState<'login' | 'signup'>('login')
+  const [orgName, setOrgName] = useState('')
+  const [plan, setPlan] = useState<'STARTER' | 'PRO' | 'ENTERPRISE'>('STARTER')
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [rememberMe, setRememberMe] = useState(false)
@@ -35,7 +38,7 @@ export default function Login() {
   const [error, setError] = useState<string | null>(null)
   const [backendStatus, setBackendStatus] = useState<'checking' | 'online' | 'starting'>('checking')
   const [timeString, setTimeString] = useState({ utc: '', local: '' })
-  const { token, username: currentUsername, login, logout } = useAuth()
+  const { token, username: currentUsername, login, signup, logout } = useAuth()
   const { resolvedTheme, toggleTheme } = useTheme()
   const navigate = useNavigate()
 
@@ -89,7 +92,16 @@ export default function Login() {
     setIsSubmitting(true)
 
     try {
-      await login(username.trim(), password, rememberMe)
+      if (mode === 'signup') {
+        if (!orgName.trim()) {
+          setError('Please enter your Organization / Workspace name.')
+          setIsSubmitting(false)
+          return
+        }
+        await signup(orgName.trim(), username.trim(), password, plan)
+      } else {
+        await login(username.trim(), password, rememberMe)
+      }
       navigate('/')
     } catch (err: any) {
       if (err?.code === 'ECONNABORTED' || err?.message?.includes('Network Error')) {
@@ -343,8 +355,62 @@ export default function Login() {
               )}
 
 
+              {/* SaaS Auth Mode Switcher */}
+              <div className="grid grid-cols-2 gap-2 p-1 mb-5 rounded-lg bg-ops-surface border border-ops-border">
+                <button
+                  type="button"
+                  onClick={() => { setMode('login'); setError(null) }}
+                  className={`py-2 text-xs font-mono font-bold rounded-md transition ${
+                    mode === 'login' ? 'bg-ops-accent text-white shadow-sm' : 'text-ops-text-muted hover:text-ops-text'
+                  }`}
+                >
+                  SIGN IN
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setMode('signup'); setError(null) }}
+                  className={`py-2 text-xs font-mono font-bold rounded-md transition ${
+                    mode === 'signup' ? 'bg-ops-accent text-white shadow-sm' : 'text-ops-text-muted hover:text-ops-text'
+                  }`}
+                >
+                  CREATE WORKSPACE
+                </button>
+              </div>
+
               {/* Authentication Form */}
               <form onSubmit={handleSubmit} className="space-y-5">
+                {mode === 'signup' && (
+                  <div className="space-y-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-ops-text uppercase tracking-wider mb-2 font-mono">
+                        Organization / Workspace Name
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        placeholder="e.g. Acme Security Ops"
+                        className="w-full px-4 py-3 bg-ops-surface border border-ops-border rounded-lg text-sm text-ops-text placeholder-ops-text-muted/40 outline-none focus:border-ops-accent focus:ring-2 focus:ring-ops-accent/30 transition font-mono"
+                        value={orgName}
+                        onChange={(e) => setOrgName(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-ops-text uppercase tracking-wider mb-2 font-mono">
+                        Subscription Tier
+                      </label>
+                      <select
+                        value={plan}
+                        onChange={(e) => setPlan(e.target.value as 'STARTER' | 'PRO' | 'ENTERPRISE')}
+                        className="w-full px-3 py-2.5 bg-ops-surface border border-ops-border rounded-lg text-xs text-ops-text outline-none focus:border-ops-accent font-mono"
+                      >
+                        <option value="STARTER">Starter ($49/mo · 4 Cameras · 2 AI)</option>
+                        <option value="PRO">Pro ($199/mo · 16 Cameras · 8 AI)</option>
+                        <option value="ENTERPRISE">Enterprise ($799/mo · 100 Cameras · 32 AI)</option>
+                      </select>
+                    </div>
+                  </div>
+                )}
+
                 {/* Operator ID Field */}
                 <div>
                   <label className="block text-xs font-semibold text-ops-text uppercase tracking-wider mb-2 font-mono">

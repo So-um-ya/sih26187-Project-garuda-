@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { api } from '../services/api'
+import { api, saasApi } from '../services/api'
 import { useAuth } from '../hooks/useAuth'
 import { useTheme, ThemeMode } from '../hooks/useTheme'
 import {
@@ -65,11 +65,33 @@ export default function Settings() {
   const [saved, setSaved] = useState(false)
   const [saving, setSaving] = useState(false)
   const [testToneActive, setTestToneActive] = useState(false)
+  const [workspace, setWorkspace] = useState<any>(null)
+  const [updatingPlan, setUpdatingPlan] = useState(false)
   const isAdmin = role === 'ADMIN' || !role
 
   useEffect(() => {
     loadSettings()
+    loadWorkspace()
   }, [])
+
+  async function loadWorkspace() {
+    try {
+      const res = await saasApi.getWorkspace()
+      setWorkspace(res.data)
+    } catch {
+      // Ignore if offline
+    }
+  }
+
+  async function handlePlanChange(plan: 'STARTER' | 'PRO' | 'ENTERPRISE') {
+    setUpdatingPlan(true)
+    try {
+      await saasApi.updatePlan(plan)
+      await loadWorkspace()
+    } finally {
+      setUpdatingPlan(false)
+    }
+  }
 
   async function loadSettings() {
     try {
@@ -592,6 +614,56 @@ export default function Settings() {
           </div>
         </div>
       </div>
+
+      {/* Workspace & SaaS Subscription Plan */}
+      {workspace && (
+        <div className="tactical-panel rounded-xl border border-ops-border p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold font-display uppercase tracking-wider text-ops-text">
+                Workspace &amp; Subscription Plan
+              </h2>
+              <p className="text-xs font-mono text-ops-text-muted mt-0.5">
+                {workspace.name} · Tenant ID: <span className="text-ops-accent">{workspace.org_id}</span>
+              </p>
+            </div>
+            <div className="text-xs font-mono bg-ops-surface px-3 py-1.5 rounded-lg border border-ops-border text-ops-text">
+              Cameras: <span className="text-ops-accent font-bold">{workspace.usage?.cameras ?? 0}</span> / {workspace.usage?.max_cameras ?? 4}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {(['STARTER', 'PRO', 'ENTERPRISE'] as const).map((tier) => {
+              const info = workspace.available_plans?.[tier]
+              const active = workspace.plan === tier
+              return (
+                <button
+                  key={tier}
+                  type="button"
+                  disabled={!isAdmin || updatingPlan || active}
+                  onClick={() => handlePlanChange(tier)}
+                  className={`p-3.5 rounded-xl border text-left transition ${
+                    active
+                      ? 'border-ops-accent bg-ops-accent/10'
+                      : 'border-ops-border bg-ops-surface/60 hover:border-ops-accent/50'
+                  } disabled:opacity-75`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold font-display text-ops-text">{info?.name || tier}</span>
+                    <span className="text-xs font-mono text-ops-accent font-bold">${info?.price_monthly_usd ?? 0}/mo</span>
+                  </div>
+                  <div className="text-[11px] font-mono text-ops-text-muted mt-1.5">
+                    {info?.max_cameras} Cameras · {info?.max_ai_cameras} AI · {info?.retention_days}d Retention
+                  </div>
+                  <div className="text-[10px] font-mono mt-2 text-ops-accent uppercase">
+                    {active ? 'Active Plan' : 'Switch Plan'}
+                  </div>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Save Button Bar */}
       <div className="flex justify-end gap-3 pt-2">

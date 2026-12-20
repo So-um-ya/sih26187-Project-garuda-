@@ -77,7 +77,35 @@ def test_fastapi_endpoints():
 
         r_cyber = client.get("/api/cybersecurity/posture", headers=headers)
         assert r_cyber.status_code == 200
-        print(f"[OK] FastAPI smoke tests passed (cameras={len(r_cams.json())})")
+
+        r_ws = client.get("/api/saas/workspace", headers=headers)
+        assert r_ws.status_code == 200
+        assert r_ws.json()["org_id"] == "org_default"
+
+        # Self-serve SaaS tenant signup & isolation check
+        import uuid
+        test_user = f"saas_test_{uuid.uuid4().hex[:6]}"
+        r_signup = client.post(
+            "/api/auth/signup",
+            json={"organization_name": "Test Tenant", "username": test_user, "password": "secret", "plan": "STARTER"},
+        )
+        assert r_signup.status_code == 200, f"Signup failed: {r_signup.text}"
+        t_headers = {"Authorization": f"Bearer {r_signup.json()['access_token']}"}
+        r_t_cams = client.get("/api/cameras", headers=t_headers)
+        assert r_t_cams.status_code == 200
+        assert r_t_cams.json() == [], "New SaaS tenant should not see org_default cameras"
+        r_t_ws = client.get("/api/saas/workspace", headers=t_headers)
+        assert r_t_ws.status_code == 200
+        org_id_created = r_t_ws.json()["org_id"]
+
+        # Clean up temporary test tenant
+        from pymongo import MongoClient
+        from app.config import settings
+        mdb = MongoClient(settings.MONGO_URI)[settings.MONGO_DB_NAME]
+        mdb["users"].delete_one({"username": test_user})
+        mdb["organizations"].delete_one({"org_id": org_id_created})
+
+        print(f"[OK] FastAPI + SaaS multi-tenant smoke tests passed (org_default cameras={len(r_cams.json())})")
 
 
 if __name__ == "__main__":
