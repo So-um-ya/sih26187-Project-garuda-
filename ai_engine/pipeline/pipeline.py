@@ -226,6 +226,8 @@ class CameraPipeline:
         if self._thread:
             self._thread.join(timeout=5)
         self.camera.release()
+        if hasattr(self.detector, "reset_camera_tracker"):
+            self.detector.reset_camera_tracker(self.config.camera_id)
         try:
             self._anpr_executor.shutdown(wait=False)
         except Exception:
@@ -251,6 +253,12 @@ class CameraPipeline:
         if hasattr(self.camera, "set_rotation"):
             self.camera.set_rotation(rotation)
             logger.info(f"[{self.config.camera_id}] Set rotation to {rotation}°")
+
+    def set_inference_fps(self, inference_fps: int):
+        """Dynamically adjusts AI inference frequency while keeping full capture/render FPS."""
+        clamped = max(1, int(inference_fps))
+        self._inference_interval = 1.0 / float(clamped)
+        logger.info(f"[{self.config.camera_id}] Set inference FPS to {clamped} (capture target={self.camera.config.target_fps})")
 
     def set_ai_enabled(self, enabled: bool, target_fps: Optional[int] = None):
         """Switches pipeline between Tier-1 Full AI Core and Tier-2 Low-Power Passthrough."""
@@ -410,8 +418,8 @@ class CameraPipeline:
             self._last_night_enhanced = is_night_enh
             self._thermal_signatures = []
 
-        # Continuous high-accuracy ByteTrack inference on inference ticks
-        yolo_results = self.detector.track(proc_frame)
+        # Continuous high-accuracy ByteTrack inference on inference ticks (per-camera isolated)
+        yolo_results = self.detector.track(proc_frame, camera_id=self.config.camera_id)
         self._cached_yolo_results = yolo_results
 
         tracked_objects = self.tracker.extract(yolo_results)
@@ -967,7 +975,7 @@ class CameraPipeline:
         )
 
         if should_run_weapon:
-            threat_dets = self.weapon_detector.detect(frame)
+            threat_dets = self.weapon_detector.detect(frame, camera_id=self.config.camera_id)
             active_threats = []
             for tdet in threat_dets:
                 active_threats.append({

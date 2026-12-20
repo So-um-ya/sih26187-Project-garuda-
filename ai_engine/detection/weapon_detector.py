@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
 from dataclasses import dataclass
 from typing import Optional
@@ -51,10 +52,11 @@ class SmoothThreatTracker:
     - Fades out cleanly within ~300ms when weapon is removed
     """
 
-    def __init__(self, smoothing_alpha: float = 0.65, max_missed_frames: int = 6, min_consecutive_hits: int = 5):
+    def __init__(self, smoothing_alpha: float = 0.65, max_missed_frames: int = 6, min_consecutive_hits: int = 5, max_age_seconds: float = 1.5):
         self.smoothing_alpha = smoothing_alpha
         self.max_missed_frames = max_missed_frames
         self.min_consecutive_hits = min_consecutive_hits
+        self.max_age_seconds = max_age_seconds
         self._tracks: dict[int, dict] = {}
         self._next_track_id = 1
 
@@ -143,7 +145,7 @@ class SmoothThreatTracker:
             if tid not in matched_track_ids:
                 track["consecutive_hits"] = 0
                 track["ttl"] -= 1
-                if track["ttl"] <= 0 or (now - track["last_seen"]) > 0.4:
+                if track["ttl"] <= 0 or (now - track["last_seen"]) > self.max_age_seconds:
                     stale_ids.append(tid)
 
         for tid in stale_ids:
@@ -182,7 +184,9 @@ class WeaponDetector:
         self.confidence_threshold = confidence_threshold
         self.device = device
         self.model = None
-        self.tracker = SmoothThreatTracker(min_consecutive_hits=3)
+        self._lock = threading.Lock()
+        self.tracker = SmoothThreatTracker(min_consecutive_hits=3, max_age_seconds=1.5)
+        self._camera_trackers: dict[str, SmoothThreatTracker] = {}
 
         if not os.path.isabs(self.model_path):
             base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -224,22 +228,32 @@ class WeaponDetector:
     def is_available(self) -> bool:
         return self.model is not None
 
-    def detect(self, frame: np.ndarray) -> list[WeaponDetection]:
+    def _get_tracker(self, camera_id: Optional[str]) -> SmoothThreatTracker:
+        if not camera_id:
+            return self.tracker
+        if camera_id not in self._camera_trackers:
+            self._camera_trackers[camera_id] = SmoothThreatTracker(min_consecutive_hits=3, max_age_seconds=1.5)
+        return self._camera_trackers[camera_id]
+
+    def detect(self, frame: np.ndarray, camera_id: Optional[str] = None) -> list[WeaponDetection]:
         """
         Runs threat detection and returns smoothed, anti-jitter detections.
         Strictly limits output to verified lethal weapons (Guns and Knives)
         with multi-frame persistence and geometry filtering to eliminate phone false alarms.
         """
+        tracker = self._get_tracker(camera_id)
         if self.model is None or frame is None or frame.size == 0:
-            return self.tracker.update([])
+            return tracker.update([])
 
         try:
-            results = self.model.predict(
-                frame,
-                conf=self.confidence_threshold,
-                device=self.device,
-                verbose=False,
-            )
+            with self._lock:
+                results = self.model.predict(
+                    frame,
+                    conf=self.confidence_threshold,
+                    device=self.device,
+                    half=(self.device == "cuda"),
+                    verbose=False,
+                )
             raw_detections: list[WeaponDetection] = []
             if results and len(results) > 0 and results[0].boxes is not None:
                 r = results[0]
@@ -291,11 +305,11 @@ class WeaponDetector:
                     ))
 
             # Apply temporal persistence and EMA smoothing to eliminate jitter
-            smoothed_detections = self.tracker.update(raw_detections)
+            smoothed_detections = tracker.update(raw_detections)
             return smoothed_detections
         except Exception as e:
             logger.error(f"Error during threat inference: {e}")
-            return self.tracker.update([])
+            return tracker.update([])
 
     def filter_with_person_context(
         self,

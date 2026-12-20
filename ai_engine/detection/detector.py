@@ -11,7 +11,8 @@ bus(5), truck(7), backpack(24), handbag(26), suitcase(28).
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol
+import threading
+from typing import Any, Protocol
 import numpy as np
 
 # COCO class ids -> our internal semantic labels (Streamlined for presentation demo)
@@ -73,16 +74,20 @@ class YoloDetectionEngine:
         self.confidence_threshold = confidence_threshold
         self.imgsz = imgsz
         self.tracked_class_ids = set(COCO_CLASS_MAP.keys())
+        self._lock = threading.Lock()
+        self._camera_trackers: dict[str, Any] = {}
 
     def detect(self, frame: np.ndarray) -> list[Detection]:
-        results = self.model.predict(
-            frame,
-            conf=self.confidence_threshold,
-            imgsz=self.imgsz,
-            classes=list(self.tracked_class_ids),
-            device=self.device,
-            verbose=False,
-        )
+        with self._lock:
+            results = self.model.predict(
+                frame,
+                conf=self.confidence_threshold,
+                imgsz=self.imgsz,
+                classes=list(self.tracked_class_ids),
+                device=self.device,
+                half=(self.device == "cuda"),
+                verbose=False,
+            )
         detections: list[Detection] = []
         if not results:
             return detections
@@ -106,25 +111,42 @@ class YoloDetectionEngine:
             ))
         return detections
 
-    def track(self, frame: np.ndarray):
+    def track(self, frame: np.ndarray, camera_id: str = "default"):
         """
-        Detection + tracking in one call via Ultralytics' built-in ByteTrack
-        integration with high-resolution imgsz=960 for distant targets.
-        Strict iou=0.40 suppresses duplicate overlapping boxes for the same entity.
+        Thread-safe detection + per-camera isolated ByteTrack tracking.
+        Prevents track ID cross-contamination when multiple cameras share one model.
         """
-        return self.model.track(
-            frame,
-            conf=self.confidence_threshold,
-            iou=0.40,
-            imgsz=self.imgsz,
-            classes=list(self.tracked_class_ids),
-            device=self.device,
-            persist=True,
-            tracker="bytetrack.yaml",
-            verbose=False,
-        )
+        with self._lock:
+            predictor = getattr(self.model, "predictor", None)
+            has_cam_tracker = camera_id in self._camera_trackers
+            if predictor is not None and has_cam_tracker:
+                predictor.trackers = self._camera_trackers[camera_id]
+
+            results = self.model.track(
+                frame,
+                conf=self.confidence_threshold,
+                iou=0.40,
+                imgsz=self.imgsz,
+                classes=list(self.tracked_class_ids),
+                device=self.device,
+                half=(self.device == "cuda"),
+                persist=has_cam_tracker,
+                tracker="bytetrack.yaml",
+                verbose=False,
+            )
+            predictor = getattr(self.model, "predictor", None)
+            if predictor is not None and hasattr(predictor, "trackers"):
+                self._camera_trackers[camera_id] = predictor.trackers
+            return results
+
+    def reset_camera_tracker(self, camera_id: str):
+        """Clears cached ByteTrack state when a camera is stopped or removed."""
+        with self._lock:
+            self._camera_trackers.pop(camera_id, None)
 
     def hot_swap_model(self, model_path: str):
         """Loads updated or fine-tuned model weights with zero downtime."""
         from ultralytics import YOLO
-        self.model = YOLO(model_path)
+        with self._lock:
+            self.model = YOLO(model_path)
+            self._camera_trackers.clear()

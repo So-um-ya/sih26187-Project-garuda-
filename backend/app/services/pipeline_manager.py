@@ -194,13 +194,30 @@ class PipelineManager:
         )
         pipeline.start()
         self.pipelines[config.camera_id] = pipeline
+        self._rebalance_inference_fps()
         mode_str = "AI CORE (ANPR + DETECTION)" if enable_ai else f"PASSTHROUGH STANDBY ({fps_allocation} FPS)"
         logger.info(f"Started pipeline for camera {config.camera_id} in {mode_str} (fps={fps_allocation}, rot={config.rotation}°)")
+
+    def _rebalance_inference_fps(self):
+        """Scales per-camera AI inference FPS across active AI cameras so multi-camera views stay responsive."""
+        ai_pipelines = [p for p in self.pipelines.values() if p.ai_enabled]
+        if not ai_pipelines:
+            return
+        device = getattr(self._detector, "device", "cpu") if self._detector else "cpu"
+        if device == "cuda":
+            per_cam_fps = settings.DEFAULT_INFERENCE_FPS
+        else:
+            total_budget = max(settings.DEFAULT_INFERENCE_FPS, 12)
+            per_cam_fps = max(3, min(settings.DEFAULT_INFERENCE_FPS, total_budget // len(ai_pipelines)))
+        for p in ai_pipelines:
+            if hasattr(p, "set_inference_fps"):
+                p.set_inference_fps(per_cam_fps)
 
     def stop_camera(self, camera_id: str):
         pipeline = self.pipelines.pop(camera_id, None)
         if pipeline:
             pipeline.stop()
+            self._rebalance_inference_fps()
 
     def set_camera_ai_mode(self, camera_id: str, enable_ai: bool) -> bool:
         """Dynamically promotes or demotes a camera between AI Core and Passthrough Standby."""
@@ -210,6 +227,7 @@ class PipelineManager:
         
         target_fps = settings.DEFAULT_INFERENCE_FPS if enable_ai else settings.PASSTHROUGH_FPS
         pipeline.set_ai_enabled(enable_ai, target_fps=target_fps)
+        self._rebalance_inference_fps()
         logger.info(f"Switched camera {camera_id} to {'AI CORE' if enable_ai else 'PASSTHROUGH STANDBY'} (fps={target_fps})")
         return True
 
